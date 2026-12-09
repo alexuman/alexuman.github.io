@@ -169,6 +169,9 @@ STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</c
         The token-bucket implementation had several subtle correctness traps around floating-point division, integer truncation, and the question of whether a denied request should consume time credit. Getting these details right required tracing through the math carefully rather than relying on intuition.
       </p>
       <p>
+        The hardest part in practice was the POST body parser in <code>validateSchema</code>. Splitting on <code>;</code> sounds straightforward until you work through the edge cases: a segment with no <code>=</code>, a segment where <code>=</code> is the first or last character, an empty string produced by a trailing semicolon, duplicate keys, and keys that aren't <code>item</code> or <code>amount</code>. Each case had to be caught explicitly — a positive allowlist means you can't just check for obvious bad inputs, you have to verify every structural property of the body before accepting it. Working through those cases one at a time against the trace files is what made the validator correct.
+      </p>
+      <p>
         <a href="https://github.com/alexuman/API-Gateway" target="_blank" rel="noopener">View the full source on GitHub →</a>
       </p>
     </section>
