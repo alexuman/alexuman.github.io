@@ -148,21 +148,47 @@ STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</c
     </section>
 
     <section>
-      <h2>Worked Trace: mixed.trace</h2>
+      <h2>Worked Trace: All Five Denial Outcomes</h2>
       <p>
-        With <code>BUCKET 2 1.0</code> (capacity 2, refill 1 token/sec) and tokens for alice and bob:
+        The engine produces five distinct denial reasons across the five trace files. Each one is triggered by a different stage of the pipeline.
       </p>
-      <pre><code>DENY  req=0 ip=10.0.0.9 method=GET  path=/users/bob/profile   status=403 reason=BOLA_FORBIDDEN
-DENY  req=1 ip=10.0.0.9 method=POST path=/orders/alice         status=400 reason=SCHEMA_INVALID
-DENY  req=2 ip=10.0.0.9 method=GET  path=/users/alice/profile  status=429 reason=RATE_LIMIT
-ALLOW req=3 ip=10.0.0.2 user=bob    method=POST path=/orders/bob status=200
-STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</code></pre>
-      <ul>
-        <li><strong>req=0</strong> (t=1000ms): 10.0.0.9 starts with 2 tokens, spends 1 (1 left), passes rate limit — but alice is requesting bob's resource → <code>403 BOLA_FORBIDDEN</code></li>
-        <li><strong>req=1</strong> (t=1010ms): refills 0.01 tokens (1.01), spends 1 (0.01 left), passes auth — but body contains <code>&lt;script&gt;</code> → <code>400 SCHEMA_INVALID</code></li>
-        <li><strong>req=2</strong> (t=1020ms): refills 0.01 tokens (0.02 &lt; 1.0) — stopped at Stage 1, never reaches auth → <code>429 RATE_LIMIT</code></li>
-        <li><strong>req=3</strong> (t=1030ms): 10.0.0.2 has its own full bucket (2 tokens), valid token, matching owner, valid body → <code>200 OK</code></li>
-      </ul>
+
+      <h3>429 RATE_LIMIT — ratelimit.trace</h3>
+      <p>Bucket capacity 3, refill 1 token/sec. Three rapid requests drain the bucket; the fourth arrives before enough time has passed to refill 1.0 token.</p>
+      <pre><code>ALLOW req=0 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+ALLOW req=1 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+ALLOW req=2 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+DENY  req=3 ip=10.0.0.1 method=GET path=/users/alice/profile status=429 reason=RATE_LIMIT
+DENY  req=4 ip=10.0.0.1 method=GET path=/users/alice/profile status=429 reason=RATE_LIMIT
+ALLOW req=5 ip=10.0.0.2 user=bob   method=GET path=/users/bob/profile   status=200
+ALLOW req=6 ip=10.0.0.1 user=alice method=GET path=/users/alice/profile status=200
+STATS total=7 allowed=5 denied=2 rate_limited=2 auth_denied=0 schema_denied=0</code></pre>
+      <p>req=5 from 10.0.0.2 is allowed because per-IP buckets are independent — 10.0.0.9 exhausting its bucket has no effect on 10.0.0.2. req=6 is allowed because enough time elapsed since req=4 for 10.0.0.1's bucket to refill past 1.0.</p>
+
+      <h3>401 UNAUTHENTICATED — bola.trace</h3>
+      <p>Request carries no token or an unrecognized token. Stage 2 fails immediately before any route or ownership check runs.</p>
+      <pre><code>DENY req=0 ip=10.0.0.1 method=GET path=/users/alice/profile status=401 reason=UNAUTHENTICATED
+DENY req=1 ip=10.0.0.1 method=GET path=/users/alice/profile status=401 reason=UNAUTHENTICATED</code></pre>
+
+      <h3>403 BOLA_FORBIDDEN — bola.trace</h3>
+      <p>Token is valid but the authenticated user does not own the resource in the URL path and is not an admin.</p>
+      <pre><code>DENY req=2 ip=10.0.0.1 method=GET  path=/users/bob/profile status=403 reason=BOLA_FORBIDDEN
+DENY req=3 ip=10.0.0.2 method=POST path=/orders/alice      status=403 reason=BOLA_FORBIDDEN</code></pre>
+
+      <h3>403 UNKNOWN_ROUTE — bola.trace</h3>
+      <p>Path does not start with <code>/users/</code> or <code>/orders/</code>. The engine fails closed rather than forwarding an unrecognized route to the backend.</p>
+      <pre><code>DENY req=4 ip=10.0.0.1 method=GET path=/internal/metrics status=403 reason=UNKNOWN_ROUTE</code></pre>
+
+      <h3>400 SCHEMA_INVALID — schema.trace</h3>
+      <p>Token and ownership are valid but the request body fails the positive allowlist — duplicate keys, missing keys, bad characters, out-of-range amount, or unsupported method.</p>
+      <pre><code>ALLOW req=0 ip=10.0.0.1 user=alice method=POST   path=/orders/alice status=200
+DENY  req=1 ip=10.0.0.1 method=POST   path=/orders/alice status=400 reason=SCHEMA_INVALID
+DENY  req=2 ip=10.0.0.1 method=POST   path=/orders/alice status=400 reason=SCHEMA_INVALID
+DENY  req=3 ip=10.0.0.1 method=POST   path=/orders/alice status=400 reason=SCHEMA_INVALID
+DENY  req=4 ip=10.0.0.1 method=POST   path=/orders/alice status=400 reason=SCHEMA_INVALID
+DENY  req=5 ip=10.0.0.1 method=DELETE path=/orders/alice status=400 reason=SCHEMA_INVALID
+DENY  req=6 ip=10.0.0.1 method=GET    path=/users/alice/profile status=400 reason=SCHEMA_INVALID
+STATS total=7 allowed=1 denied=6 rate_limited=0 auth_denied=0 schema_denied=6</code></pre>
     </section>
 
     <section>
