@@ -44,7 +44,7 @@
         Finding a shortest path is only part of the response. A working control plane must also accept the topology event, update its model, compute from that updated model, and make the new forwarding state available atomically. Each stage has its own state. A correct path calculation does not help if it uses a stale topology or never replaces the active forwarding table.
       </p>
       <p><strong>What I implemented:</strong> <code>RoutingController.handle()</code> — the full control-plane pipeline from event acceptance through atomic publication — and <code>ForwardingTableBuilder.build()</code> plus its <code>resolveFirstHop()</code> helper, which walks predecessor chains to derive the correct first-hop entry for every destination.</p>
-      <p><strong>What was provided as scaffold:</strong> the TCP socket server, JSON parser, message framing and dispatch, <code>TopologyGraph</code> (graph storage and validation), <code>DijkstraSolver</code> (shortest-path computation), <code>ForwardingStore</code> (atomic snapshot publication), <code>AuditRecord</code> (timing helpers), all data records, <code>ForwardingTests.java</code>, and <code>TopologySimulator.py</code>.</p>
+      <p><strong>What was provided as scaffold:</strong> the TCP socket server, JSON parser, message framing and dispatch, <code>TopologyGraph</code>, <code>DijkstraSolver</code>, <code>ForwardingStore</code>, <code>AuditRecord</code>, all data records, <code>ForwardingTests.java</code>, and <code>TopologySimulator.py</code>.</p>
     </section>
 
     <section>
