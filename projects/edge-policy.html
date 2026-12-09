@@ -133,6 +133,8 @@ if (amt &lt; 1 || amt &gt; 10000) return false;</code></pre>
 
       <p><strong>Bug 2 — POST body parser failing on valid input.</strong> My first version of <code>validateSchema</code> split on <code>";"</code> without the <code>-1</code> limit, so a trailing semicolon silently produced an empty trailing segment that passed unnoticed. I also initially used <code>pair.split("=")</code> without a limit, which caused values containing <code>=</code> to split into more than two parts and get rejected as malformed. Switching to <code>pair.split("=", 2)</code> and adding an explicit empty-segment check resolved both issues. Working through the <code>schema.trace</code> cases one at a time — duplicate keys, missing keys, bad characters, out-of-range amounts — drove out each edge case.</p>
 
+      <p>After both bugs were fixed, all five traces produced the correct expected STATS output:</p>
+
       <pre><code>$ make test
 java Main test_tr/ratelimit.trace
 ...
