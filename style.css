@@ -17,6 +17,9 @@ body {
 }
 .wrap { width: min(860px, calc(100% - 32px)); margin: 0 auto; }
 header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 20px 0;
