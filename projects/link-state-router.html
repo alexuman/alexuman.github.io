@@ -167,6 +167,13 @@ TCP baseline, failure, partition, recovery, rejection, and framing: PASS</code><
     </section>
 
     <section>
+      <h2>Limitations &amp; What I'd Improve</h2>
+      <p>The controller recomputes every router's routes from scratch on every topology event, even when only one link changed. For small simulated topologies this is fine, but an incremental shortest-path algorithm would scale significantly better as the network grows.</p>
+      <p>The <code>resolveFirstHop()</code> memoization map is built fresh on each <code>build()</code> call and is not thread-safe if called concurrently. This is safe here because <code>handle()</code> is <code>synchronized</code>, but the coupling between the synchronization boundary and the builder's internal state is implicit rather than enforced by the type system.</p>
+      <p>The engine accepts only one INIT and has no support for node removal or recovery — once a router is added to the topology it stays forever. A production control plane would need to handle node churn gracefully.</p>
+    </section>
+
+    <section>
       <h2>Source</h2>
       <p>
         <a href="https://github.com/alexuman/Link-State-Router" target="_blank" rel="noopener">View the full source on GitHub →</a>

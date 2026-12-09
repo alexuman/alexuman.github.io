@@ -194,6 +194,13 @@ STATS total=7 allowed=1 denied=6 rate_limited=0 auth_denied=0 schema_denied=6</c
     </section>
 
     <section>
+      <h2>Limitations &amp; What I'd Improve</h2>
+      <p>The per-IP bucket map grows unbounded — there is no eviction policy, so a large number of distinct IPs would consume increasing memory indefinitely. A production implementation would use an LRU cache with a fixed capacity or time-based expiry.</p>
+      <p>The positive-allowlist schema only covers GET and POST to <code>/orders/</code>. Adding any new valid route or method requires a code change. A data-driven allowlist (loaded from config) would make the engine more flexible without sacrificing the fail-closed property.</p>
+      <p>There is no persistent state — restarting the engine resets all token buckets and the registered token map. In production, bucket state would need to be shared across instances and survive restarts.</p>
+    </section>
+
+    <section>
       <h2>Source</h2>
       <p>
         <a href="https://github.com/alexuman/API-Gateway" target="_blank" rel="noopener">View the full source on GitHub →</a>
