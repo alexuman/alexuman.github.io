@@ -23,11 +23,12 @@
   </header>
 
   <main class="wrap">
+
     <section>
       <p class="meta">Java • API Security • Rate Limiting • OWASP • Defense-in-Depth</p>
       <h1>Edge API Security Policy Engine</h1>
       <p class="lead">
-        A three-stage defense-in-depth policy engine that protects backend services from rate abuse, broken object-level authorization, and injection attacks — implemented as a single-file Java policy evaluator driven by a trace-based harness.
+        A three-stage defense-in-depth policy engine that enforces rate limiting, authorization, and input validation on every HTTP request before it reaches any backend service. Implemented in a single Java file driven by a trace-based test harness.
       </p>
       <p>
         <a class="btn primary" href="https://github.com/alexuman/API-Gateway" target="_blank" rel="noopener">View Source on GitHub →</a>
@@ -35,19 +36,25 @@
     </section>
 
     <section>
-      <h2>The Problem</h2>
+      <h2>Problem & Boundary</h2>
       <p>
-        A perfectly delivered network packet can still carry an attack. Link-layer checksums catch accidental bit flips, not intentional tampering. IP routers forward traffic without knowing whether an HTTP request is legitimate or abusive. The network layer solves reliability — it says nothing about security.
+        A perfectly delivered network packet can still carry an attack. Link-layer checksums catch accidental bit flips — not intentional tampering. IP routers forward traffic without knowing whether an HTTP request is legitimate or abusive. The network layer solves reliability; it says nothing about security.
       </p>
       <p>
-        Production systems solve this by placing an API gateway at the application perimeter. Every request must pass through a policy engine before any backend database or worker ever sees it. This project implements that policy engine: a three-stage filter that handles rate limiting, authorization, and input validation in strict order.
+        Production systems solve this with an API gateway at the application perimeter. Every request must pass through a policy engine before any backend database or worker ever sees it. This project is that policy engine.
+      </p>
+      <p>
+        <strong>What I implemented:</strong> the entire <code>EdgePolicy.java</code> file — four methods: <code>allowRateLimit</code>, <code>checkAuthAndBola</code>, <code>validateSchema</code>, and <code>evaluate</code>.
+      </p>
+      <p>
+        <strong>What was provided as scaffold:</strong> <code>Main.java</code> (trace file parser, request/decision data classes, output formatting, stats counters), the <code>Makefile</code>, and all five <code>test_tr/*.trace</code> files.
       </p>
     </section>
 
     <section>
-      <h2>Architecture: Defense-in-Depth Pipeline</h2>
+      <h2>Architecture &amp; Tradeoffs</h2>
       <p>
-        Order matters in a security pipeline. Cheap, stateless checks run first so expensive operations are never wasted on requests that would be rejected anyway. A flood of unauthenticated requests is stopped at Stage 1 before the engine ever touches the token database.
+        Every request passes through three ordered stages. If any stage rejects the request, evaluation stops immediately — a denied request never advances to the next stage.
       </p>
       <pre><code>Incoming Request (ip, token, method, path, body, timestamp)
    |
@@ -60,18 +67,18 @@
    +--> [3. Schema Check]   invalid body/method?    --> DENY 400 SCHEMA_INVALID
    |
    '--> ALLOW 200 OK</code></pre>
-      <p>
-        If any stage rejects the request, evaluation stops immediately. A denied request never advances to the next stage.
-      </p>
+
+      <p><strong>Tradeoff 1 — Rate limiting runs first, before auth.</strong> Auth requires a hash map lookup and string comparisons. Schema validation requires parsing the entire request body. Neither should run on a flood of unauthenticated or abusive requests. Placing the token-bucket check first means those operations are only reached by requests that have already passed the cheapest gate. The tradeoff is that a rate-limited request gets a 429 even if its token would also have been invalid — but that is acceptable because the client's IP is the problem, not its credentials.</p>
+
+      <p><strong>Tradeoff 2 — Per-IP buckets, not a global bucket.</strong> A single global bucket means one attacker on 10.0.0.9 drains all tokens and locks out legitimate users on 10.0.0.2. Per-IP buckets isolate blast radius at the cost of unbounded memory growth for new IPs — acceptable for this engine since the token map is already unbounded and this is an in-process simulation, not a production deployment.</p>
+
+      <p><strong>Tradeoff 3 — Positive allowlist over blocklist for schema validation.</strong> A blocklist approach (reject bodies containing <code>'</code> or <code>&lt;script&gt;</code>) fails because attackers constantly invent new encodings. A positive allowlist defines exactly what valid looks like — <code>item</code> must match <code>[A-Za-z0-9_-]{1,32}</code>, <code>amount</code> must be an integer in <code>[1, 10000]</code> — and rejects everything else. The tradeoff is that adding a new valid field requires explicit code changes, but that is a feature: the allowlist cannot be bypassed without changing the engine.</p>
     </section>
 
     <section>
       <h2>Stage 1: Token-Bucket Rate Limiting</h2>
       <p>
-        Without rate limiting, a single client can send thousands of requests per second and exhaust backend CPU or database connections. A token bucket enforces a smooth average rate while still permitting short legitimate bursts.
-      </p>
-      <p>
-        Each client IP gets its own bucket with capacity <code>C</code> and refill rate <code>R</code> tokens/second. A new IP starts with a full bucket. On each request, elapsed time since the last request refills tokens (capped at <code>C</code>), and if at least 1.0 token is available it is consumed and the request advances.
+        Each client IP gets its own bucket with configurable capacity <code>C</code> and refill rate <code>R</code> tokens/second. A new IP starts with a full bucket. On each request, elapsed time since the last seen request refills tokens (capped at <code>C</code>). If at least 1.0 token is available it is consumed and the request advances; otherwise the request is rejected with 429.
       </p>
       <pre><code>// Numerical trace: capacity=3, refill=1.0/sec
 t=1000ms (first req): bucket=3.0 → consume 1 → 2.00 left  ALLOW
@@ -79,12 +86,6 @@ t=1010ms (+0.01s):    refill 0.01 → 2.01 → consume 1 → 1.01 ALLOW
 t=1020ms (+0.01s):    refill 0.01 → 1.02 → consume 1 → 0.02 ALLOW
 t=1030ms (+0.01s):    refill 0.01 → 0.03 &lt; 1.0             DENY 429
 t=2140ms (+1.11s):    refill 1.11 → 1.14 → consume 1 → 0.14 ALLOW</code></pre>
-      <p>
-        Per-IP isolation is essential: a shared global bucket means one attacker on 10.0.0.9 could drain all tokens and lock out legitimate users on 10.0.0.2. Each IP's bucket is entirely independent.
-      </p>
-      <p>
-        Three implementation traps to avoid: integer division truncating <code>10 / 1000</code> to zero (must divide by <code>1000.0</code>); forgetting to cap with <code>Math.min(capacity, ...)</code> so idle IPs accumulate infinite tokens; and updating <code>lastMs</code> on a denied request, which would give attackers free time credit.
-      </p>
     </section>
 
     <section>
@@ -102,15 +103,10 @@ Correct gateway:
   path owner = "bob", token user = "alice", role != "admin"
   → DENY 403 BOLA_FORBIDDEN</code></pre>
       <p>
-        Authentication is never enough on its own. Every resource path must be checked against the caller's identity.
-      </p>
-      <p>
-        The check runs in strict order — identity first, route shape second, ownership third — and fails closed at every step. A missing token, an unknown token, a malformed path like <code>/users/</code>, or an unrecognized route like <code>/internal/metrics</code> all result in a deny. Unexpected inputs are never forwarded to the backend.
+        The check runs identity first, route shape second, ownership third, and fails closed at every step. A missing token, unknown route, or malformed path like <code>/users/</code> all result in a deny — unexpected inputs are never forwarded.
       </p>
       <pre><code>// Path parsing: "/orders/alice"
 path.substring(1).split("/", -1) → ["orders", "alice"]
-//                                     ^           ^
-//                                  resource    owner
 
 // Fail-closed ownership check
 if (info.role.equals("admin") || info.userId.equals(owner)) return "OK";
@@ -120,33 +116,45 @@ else return "BOLA_FORBIDDEN";  // deny by default</code></pre>
     <section>
       <h2>Stage 3: Positive-Allowlist Schema Validation</h2>
       <p>
-        Blocklist approaches — checking if body contains <code>'</code> or <code>&lt;script&gt;</code> — are fundamentally broken. Attackers constantly invent new encodings and bypass strings. A positive allowlist flips the model: explicitly define what valid traffic looks like and reject everything else.
+        GET requests must have no body. POST <code>/orders/&lt;owner&gt;</code> bodies must be semicolon-separated <code>key=value</code> pairs containing exactly <code>item</code> (1–32 chars, <code>[A-Za-z0-9_-]</code>) and <code>amount</code> (integer 1–10000) — both required, no duplicates, no extra keys. Everything else returns false immediately.
       </p>
-      <p>
-        Rules for this engine:
-      </p>
-      <ul>
-        <li><strong>GET</strong> requests must have no body (<code>-</code> or empty).</li>
-        <li><strong>POST /orders/&lt;owner&gt;</strong> body must be semicolon-separated <code>key=value</code> pairs with exactly two keys — <code>item</code> and <code>amount</code> — both required, no duplicates, no extras.</li>
-        <li><code>item</code>: 1–32 characters, only <code>[A-Za-z0-9_-]</code> — blocks <code>book'OR1=1</code> or <code>&lt;script&gt;</code> at the character level.</li>
-        <li><code>amount</code>: integer in <code>[1, 10000]</code> — blocks negative numbers, zero, overflow, and non-numeric strings.</li>
-        <li>Everything else — DELETE, PUT, POST to <code>/users/...</code>, unknown keys, duplicate keys — returns false immediately.</li>
-      </ul>
-      <pre><code>// Reject anything outside the allowlist
-if (!item.matches("[-A-Za-z0-9_]{1,32}")) return false;
+      <pre><code>if (!item.matches("[-A-Za-z0-9_]{1,32}")) return false;
 int amt = Integer.parseInt(amount);  // catch NumberFormatException
 if (amt &lt; 1 || amt &gt; 10000) return false;</code></pre>
     </section>
 
     <section>
-      <h2>Worked Trace Example</h2>
+      <h2>Verification &amp; Debugging</h2>
+      <p>
+        Correctness was verified by running all five trace files — <code>clean</code>, <code>ratelimit</code>, <code>bola</code>, <code>schema</code>, and <code>mixed</code> — and checking STATS output against expected counts. The project compiles with <code>-Xlint:all -Werror</code> so zero warnings are allowed.
+      </p>
+
+      <p><strong>Bug 1 — <code>lastMs</code> not updated on denied requests.</strong> Early on I only updated <code>lastMs = nowMs</code> inside the branch where the request was allowed. When a request was rate-limited (429), <code>lastMs</code> stayed at the old value. The next request from that IP then computed a large elapsed time, refilled a large number of tokens, and effectively bypassed the rate limit. The fix was unconditional: <code>bucket.lastMs = nowMs</code> runs regardless of whether the token was consumed. The <code>ratelimit.trace</code> exposed this — req=6 was being allowed when it should have still been blocked.</p>
+
+      <p><strong>Bug 2 — POST body parser failing on valid input.</strong> My first version of <code>validateSchema</code> split on <code>";"</code> without the <code>-1</code> limit, so a trailing semicolon silently produced an empty trailing segment that passed unnoticed. I also initially used <code>pair.split("=")</code> without a limit, which caused values containing <code>=</code> to split into more than two parts and get rejected as malformed. Switching to <code>pair.split("=", 2)</code> and adding an explicit empty-segment check resolved both issues. Working through the <code>schema.trace</code> cases one at a time — duplicate keys, missing keys, bad characters, out-of-range amounts — drove out each edge case.</p>
+
+      <pre><code>$ make test
+java Main test_tr/ratelimit.trace
+...
+STATS total=7 allowed=5 denied=2 rate_limited=2 auth_denied=0 schema_denied=0
+
+java Main test_tr/schema.trace
+...
+STATS total=7 allowed=1 denied=6 rate_limited=0 auth_denied=0 schema_denied=6
+
+java Main test_tr/mixed.trace
+...
+STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</code></pre>
+    </section>
+
+    <section>
+      <h2>Worked Trace: mixed.trace</h2>
       <p>
         With <code>BUCKET 2 1.0</code> (capacity 2, refill 1 token/sec) and tokens for alice and bob:
       </p>
-      <pre><code>$ java Main test_tr/mixed.trace
-DENY  req=0 ip=10.0.0.9 method=GET  path=/users/bob/profile status=403 reason=BOLA_FORBIDDEN
-DENY  req=1 ip=10.0.0.9 method=POST path=/orders/alice      status=400 reason=SCHEMA_INVALID
-DENY  req=2 ip=10.0.0.9 method=GET  path=/users/alice/profile status=429 reason=RATE_LIMIT
+      <pre><code>DENY  req=0 ip=10.0.0.9 method=GET  path=/users/bob/profile   status=403 reason=BOLA_FORBIDDEN
+DENY  req=1 ip=10.0.0.9 method=POST path=/orders/alice         status=400 reason=SCHEMA_INVALID
+DENY  req=2 ip=10.0.0.9 method=GET  path=/users/alice/profile  status=429 reason=RATE_LIMIT
 ALLOW req=3 ip=10.0.0.2 user=bob    method=POST path=/orders/bob status=200
 STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</code></pre>
       <ul>
@@ -158,23 +166,12 @@ STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</c
     </section>
 
     <section>
-      <h2>What I Learned</h2>
-      <p>
-        The core insight is that network reliability and application security are entirely separate concerns. A packet delivered correctly is not a request delivered safely. The edge is the right place to enforce security because it centralizes policy: internal services can trust that anything reaching them has already passed the perimeter filter.
-      </p>
-      <p>
-        Failing closed is the most important design principle. Every ambiguous case — unknown token, malformed path, unexpected method — results in a deny. The alternative (fail-open) lets any input an attacker can make look ambiguous slip through. The positive-allowlist approach to schema validation follows directly from this: define what valid looks like, reject everything else, and never try to enumerate what invalid looks like.
-      </p>
-      <p>
-        The trickiest part of <code>allowRateLimit</code> was understanding what <code>lastMs</code> actually represents. It is not a clock that ticks on its own — it is a snapshot of the last time that IP was seen, stored so the next request can calculate how much time has elapsed and how many tokens to refill. The non-obvious invariant is that <code>lastMs</code> must be updated on every request, including denied ones. If you skip the update on a 429, the attacker gets free refill credit for all the time spent being rate-limited: their next request computes elapsed time from the old timestamp, refills a large number of tokens, and effectively resets their bucket. Updating <code>lastMs = nowMs</code> unconditionally closes that loophole.
-      </p>
-      <p>
-        The hardest part in practice was the POST body parser in <code>validateSchema</code>. Splitting on <code>;</code> sounds straightforward until you work through the edge cases: a segment with no <code>=</code>, a segment where <code>=</code> is the first or last character, an empty string produced by a trailing semicolon, duplicate keys, and keys that aren't <code>item</code> or <code>amount</code>. Each case had to be caught explicitly — a positive allowlist means you can't just check for obvious bad inputs, you have to verify every structural property of the body before accepting it. Working through those cases one at a time against the trace files is what made the validator correct.
-      </p>
+      <h2>Source</h2>
       <p>
         <a href="https://github.com/alexuman/API-Gateway" target="_blank" rel="noopener">View the full source on GitHub →</a>
       </p>
     </section>
+
   </main>
 
   <footer>
