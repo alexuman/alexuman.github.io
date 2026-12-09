@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edge API Security Policy Engine — Alexander Umansky</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <nav>
+        <a class="brand" href="../index.html">alexuman</a>
+        <div class="links">
+          <a href="../index.html#projects">Projects</a>
+          <a href="../index.html#skills">Skills</a>
+          <a href="https://github.com/alexuman" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://www.linkedin.com/in/alexander-umansky" target="_blank" rel="noopener">LinkedIn</a>
+          <a href="mailto:alexuman19@gmail.com">Email</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section>
+      <p class="meta">Java • API Security • Rate Limiting • OWASP • Defense-in-Depth</p>
+      <h1>Edge API Security Policy Engine</h1>
+      <p class="lead">
+        A three-stage defense-in-depth policy engine that protects backend services from rate abuse, broken object-level authorization, and injection attacks — implemented as a single-file Java policy evaluator driven by a trace-based harness.
+      </p>
+      <p>
+        <a class="btn primary" href="https://github.com/alexuman/CN-P4-EdgePolicy" target="_blank" rel="noopener">View Source on GitHub →</a>
+      </p>
+    </section>
+
+    <section>
+      <h2>The Problem</h2>
+      <p>
+        A perfectly delivered network packet can still carry an attack. Link-layer checksums catch accidental bit flips, not intentional tampering. IP routers forward traffic without knowing whether an HTTP request is legitimate or abusive. The network layer solves reliability — it says nothing about security.
+      </p>
+      <p>
+        Production systems solve this by placing an API gateway at the application perimeter. Every request must pass through a policy engine before any backend database or worker ever sees it. This project implements that policy engine: a three-stage filter that handles rate limiting, authorization, and input validation in strict order.
+      </p>
+    </section>
+
+    <section>
+      <h2>Architecture: Defense-in-Depth Pipeline</h2>
+      <p>
+        Order matters in a security pipeline. Cheap, stateless checks run first so expensive operations are never wasted on requests that would be rejected anyway. A flood of unauthenticated requests is stopped at Stage 1 before the engine ever touches the token database.
+      </p>
+      <pre><code>Incoming Request (ip, token, method, path, body, timestamp)
+   |
+   +--> [1. Rate Limiter]   bucket &lt; 1.0?          --> DENY 429 RATE_LIMIT
+   |
+   +--> [2. Auth & BOLA]    missing/unknown token?  --> DENY 401 UNAUTHENTICATED
+   |                        unrecognized route?     --> DENY 403 UNKNOWN_ROUTE
+   |                        wrong resource owner?   --> DENY 403 BOLA_FORBIDDEN
+   |
+   +--> [3. Schema Check]   invalid body/method?    --> DENY 400 SCHEMA_INVALID
+   |
+   '--> ALLOW 200 OK</code></pre>
+      <p>
+        If any stage rejects the request, evaluation stops immediately. A denied request never advances to the next stage.
+      </p>
+    </section>
+
+    <section>
+      <h2>Stage 1: Token-Bucket Rate Limiting</h2>
+      <p>
+        Without rate limiting, a single client can send thousands of requests per second and exhaust backend CPU or database connections. A token bucket enforces a smooth average rate while still permitting short legitimate bursts.
+      </p>
+      <p>
+        Each client IP gets its own bucket with capacity <code>C</code> and refill rate <code>R</code> tokens/second. A new IP starts with a full bucket. On each request, elapsed time since the last request refills tokens (capped at <code>C</code>), and if at least 1.0 token is available it is consumed and the request advances.
+      </p>
+      <pre><code>// Numerical trace: capacity=3, refill=1.0/sec
+t=1000ms (first req): bucket=3.0 → consume 1 → 2.00 left  ALLOW
+t=1010ms (+0.01s):    refill 0.01 → 2.01 → consume 1 → 1.01 ALLOW
+t=1020ms (+0.01s):    refill 0.01 → 1.02 → consume 1 → 0.02 ALLOW
+t=1030ms (+0.01s):    refill 0.01 → 0.03 &lt; 1.0             DENY 429
+t=2140ms (+1.11s):    refill 1.11 → 1.14 → consume 1 → 0.14 ALLOW</code></pre>
+      <p>
+        Per-IP isolation is essential: a shared global bucket means one attacker on 10.0.0.9 could drain all tokens and lock out legitimate users on 10.0.0.2. Each IP's bucket is entirely independent.
+      </p>
+      <p>
+        Three implementation traps to avoid: integer division truncating <code>10 / 1000</code> to zero (must divide by <code>1000.0</code>); forgetting to cap with <code>Math.min(capacity, ...)</code> so idle IPs accumulate infinite tokens; and updating <code>lastMs</code> on a denied request, which would give attackers free time credit.
+      </p>
+    </section>
+
+    <section>
+      <h2>Stage 2: Authentication and BOLA</h2>
+      <p>
+        Broken Object Level Authorization (BOLA) is the #1 item on the OWASP API Security Top 10. It happens when a gateway verifies <em>who you are</em> but forgets to verify <em>whether you own the resource in the URL</em>:
+      </p>
+      <pre><code>Alice holds tok_alice (userId="alice", role="user")
+
+Broken gateway:
+  GET /users/bob/profile
+  "tok_alice is valid!" → leaks Bob's private data
+
+Correct gateway:
+  path owner = "bob", token user = "alice", role != "admin"
+  → DENY 403 BOLA_FORBIDDEN</code></pre>
+      <p>
+        Authentication is never enough on its own. Every resource path must be checked against the caller's identity.
+      </p>
+      <p>
+        The check runs in strict order — identity first, route shape second, ownership third — and fails closed at every step. A missing token, an unknown token, a malformed path like <code>/users/</code>, or an unrecognized route like <code>/internal/metrics</code> all result in a deny. Unexpected inputs are never forwarded to the backend.
+      </p>
+      <pre><code>// Path parsing: "/orders/alice"
+path.substring(1).split("/", -1) → ["orders", "alice"]
+//                                     ^           ^
+//                                  resource    owner
+
+// Fail-closed ownership check
+if (info.role.equals("admin") || info.userId.equals(owner)) return "OK";
+else return "BOLA_FORBIDDEN";  // deny by default</code></pre>
+    </section>
+
+    <section>
+      <h2>Stage 3: Positive-Allowlist Schema Validation</h2>
+      <p>
+        Blocklist approaches — checking if body contains <code>'</code> or <code>&lt;script&gt;</code> — are fundamentally broken. Attackers constantly invent new encodings and bypass strings. A positive allowlist flips the model: explicitly define what valid traffic looks like and reject everything else.
+      </p>
+      <p>
+        Rules for this engine:
+      </p>
+      <ul>
+        <li><strong>GET</strong> requests must have no body (<code>-</code> or empty).</li>
+        <li><strong>POST /orders/&lt;owner&gt;</strong> body must be semicolon-separated <code>key=value</code> pairs with exactly two keys — <code>item</code> and <code>amount</code> — both required, no duplicates, no extras.</li>
+        <li><code>item</code>: 1–32 characters, only <code>[A-Za-z0-9_-]</code> — blocks <code>book'OR1=1</code> or <code>&lt;script&gt;</code> at the character level.</li>
+        <li><code>amount</code>: integer in <code>[1, 10000]</code> — blocks negative numbers, zero, overflow, and non-numeric strings.</li>
+        <li>Everything else — DELETE, PUT, POST to <code>/users/...</code>, unknown keys, duplicate keys — returns false immediately.</li>
+      </ul>
+      <pre><code>// Reject anything outside the allowlist
+if (!item.matches("[-A-Za-z0-9_]{1,32}")) return false;
+int amt = Integer.parseInt(amount);  // catch NumberFormatException
+if (amt &lt; 1 || amt &gt; 10000) return false;</code></pre>
+    </section>
+
+    <section>
+      <h2>Worked Trace Example</h2>
+      <p>
+        With <code>BUCKET 2 1.0</code> (capacity 2, refill 1 token/sec) and tokens for alice and bob:
+      </p>
+      <pre><code>$ java Main test_tr/mixed.trace
+DENY  req=0 ip=10.0.0.9 method=GET  path=/users/bob/profile status=403 reason=BOLA_FORBIDDEN
+DENY  req=1 ip=10.0.0.9 method=POST path=/orders/alice      status=400 reason=SCHEMA_INVALID
+DENY  req=2 ip=10.0.0.9 method=GET  path=/users/alice/profile status=429 reason=RATE_LIMIT
+ALLOW req=3 ip=10.0.0.2 user=bob    method=POST path=/orders/bob status=200
+STATS total=4 allowed=1 denied=3 rate_limited=1 auth_denied=1 schema_denied=1</code></pre>
+      <ul>
+        <li><strong>req=0</strong> (t=1000ms): 10.0.0.9 starts with 2 tokens, spends 1 (1 left), passes rate limit — but alice is requesting bob's resource → <code>403 BOLA_FORBIDDEN</code></li>
+        <li><strong>req=1</strong> (t=1010ms): refills 0.01 tokens (1.01), spends 1 (0.01 left), passes auth — but body contains <code>&lt;script&gt;</code> → <code>400 SCHEMA_INVALID</code></li>
+        <li><strong>req=2</strong> (t=1020ms): refills 0.01 tokens (0.02 &lt; 1.0) — stopped at Stage 1, never reaches auth → <code>429 RATE_LIMIT</code></li>
+        <li><strong>req=3</strong> (t=1030ms): 10.0.0.2 has its own full bucket (2 tokens), valid token, matching owner, valid body → <code>200 OK</code></li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>What I Learned</h2>
+      <p>
+        The core insight is that network reliability and application security are entirely separate concerns. A packet delivered correctly is not a request delivered safely. The edge is the right place to enforce security because it centralizes policy: internal services can trust that anything reaching them has already passed the perimeter filter.
+      </p>
+      <p>
+        Failing closed is the most important design principle. Every ambiguous case — unknown token, malformed path, unexpected method — results in a deny. The alternative (fail-open) lets any input an attacker can make look ambiguous slip through. The positive-allowlist approach to schema validation follows directly from this: define what valid looks like, reject everything else, and never try to enumerate what invalid looks like.
+      </p>
+      <p>
+        The token-bucket implementation had several subtle correctness traps around floating-point division, integer truncation, and the question of whether a denied request should consume time credit. Getting these details right required tracing through the math carefully rather than relying on intuition.
+      </p>
+      <p>
+        <a href="https://github.com/alexuman/CN-P4-EdgePolicy" target="_blank" rel="noopener">View the full source on GitHub →</a>
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      © 2026 Alexander Umansky • <a href="https://github.com/alexuman" target="_blank" rel="noopener">GitHub</a> • <a href="https://www.linkedin.com/in/alexander-umansky" target="_blank" rel="noopener">LinkedIn</a> • <a href="mailto:alexuman19@gmail.com">alexuman19@gmail.com</a>
+    </div>
+  </footer>
+</body>
+</html>
