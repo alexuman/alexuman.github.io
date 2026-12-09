@@ -161,21 +161,6 @@ PASS  generation 7: R4-R5 up
 PASS  rejection preserves installed state
 TCP baseline, failure, partition, recovery, rejection, and framing: PASS</code></pre>
 
-      <p>The implementation was verified against 14 test cases covering forwarding-table construction, controller lifecycle, and concurrent access — all passed:</p>
-      <pre><code>forwarding_unit_tests           PASS  -- self routes, first-hop derivation, unreachable entries
-controller_unit_tests           PASS  -- lifecycle rules, generation advancement
-engine_startup                  PASS  -- server binds and reports READY
-preinit_and_invalid_init        PASS  -- rejects events before INIT and duplicate INIT
-initial_topology_gen1           PASS  -- tables published at generation 1 after INIT
-link_failure_reroute            PASS  -- affected next hops update with correct cost
-network_partition               PASS  -- disconnected destinations appear as unreachable
-link_recovery_and_cost_change   PASS  -- restored routes replace unreachable entries
-invalid_requests_preserve_state PASS  -- rejected events do not advance generation
-tcp_framing_and_audit           PASS  -- monotonic timestamps, correct ACK wire format
-varied_topologies               PASS  -- arbitrary router counts, names, and costs
-concurrent_queries              PASS  -- QUERY reads active snapshot without blocking
-14/14 passed</code></pre>
-
       <p><strong>Bug 1 — Unreachable destinations omitted from the table.</strong> My first implementation only added entries for routers that appeared in the solver's <code>distances()</code> map. The requirement is that every router in the topology snapshot gets an entry — including those with no path, which must be represented as <code>RouteEntry.unreachable()</code>. The partition test exposed this: after a disconnecting link failure, queries for isolated destinations threw an exception instead of returning an unreachable entry. The fix was iterating over <code>topology.adjacency().keySet()</code> as the destination set rather than <code>paths.distances().keySet()</code>.</p>
 
       <p><strong>Bug 2 — resolveFirstHop returning the wrong node for multi-hop paths.</strong> My initial chain-walking loop terminated when <code>parents.get(current).equals(root)</code>, which correctly identified the node whose predecessor is the source. But I returned <code>current</code> without checking the <code>known</code> cache first — meaning if the same intermediate node had already been resolved with a different first hop (from a previous destination's chain walk), the cached value was silently ignored. The fix was calling <code>known.getOrDefault(current, current)</code> at the termination point and writing the resolved hop back into <code>known</code> for all nodes traversed in that walk. The multi-hop test cases in <code>ForwardingTests</code> caught this — a destination two hops away was returning the wrong first hop.</p>
